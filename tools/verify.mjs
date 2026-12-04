@@ -9,7 +9,7 @@
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { JSDOM } from 'jsdom';
-import { buildSidebarHtml, row, IDS } from './fixture.mjs';
+import { buildSidebarHtml, buildRecentSidebarHtml, row, IDS } from './fixture.mjs';
 
 const require = createRequire(import.meta.url);
 
@@ -88,6 +88,8 @@ function fakePi() {
         const next = { ...state.config };
         if (typeof args.filters === 'string') next.filters = args.filters;
         if (typeof args.projectFilters === 'string') next.projectFilters = args.projectFilters;
+        if (typeof args.recentHeight === 'number') next.recentHeight = args.recentHeight;
+        if (typeof args.recentBelowProjects === 'boolean') next.recentBelowProjects = args.recentBelowProjects;
         state.config = next;
         state.configWrites.push(args);
         return { ...next };
@@ -266,6 +268,11 @@ console.log('\n[0] manifest, and the plugin-process side');
     JSON.stringify(toasts),
   );
 
+  const layout = await pluginProcess.onRendererCall('setConfig', { recentHeight: 8, recentBelowProjects: true });
+  check('layout settings are normalized and written independently',
+    layout.recentHeight === 30 && layout.recentBelowProjects === true && stored.filters === 'desktop');
+  const reset = await pluginProcess.onRendererCall('setConfig', { recentHeight: 0, recentBelowProjects: false });
+  check('layout reset keeps zero and false', reset.recentHeight === 0 && reset.recentBelowProjects === false);
   await pluginProcess.onUnload();
   check('unload unregisters the command and the service', registered.size === 0 && services.size === 0);
 }
@@ -641,6 +648,67 @@ await module.onUnload();
   await sleep(200);
   check('nothing is hidden after unload', hiddenIds().length === 0);
   check('no button is re-injected after unload', document.querySelectorAll(`.${BUTTON_CLASS}`).length === 0);
+}
+
+console.log('\n[10] Recent layout on PI-Desktop 0.24');
+{
+  const recent = () => document.querySelector('[data-sidebar-session-section="temporary"]');
+  const handle = () => document.querySelector('.pi-filter-recent-resize');
+  const order = () => document.querySelector('.pi-filter-recent-order');
+  const height = () => recent().style.getPropertyValue('--pi-filter-recent-height');
+  const below = () => recent().parentElement.hasAttribute('data-pi-filter-recent-below');
+  const pointer = (type, y) => handle().dispatchEvent(new dom.window.PointerEvent(type, {
+    pointerId: 1, button: 0, clientY: y, bubbles: true, cancelable: true,
+  }));
+  check('legacy fixture has no layout controls', !handle() && !order());
+  document.body.innerHTML = new dom.window.DOMParser().parseFromString(buildRecentSidebarHtml(), 'text/html').body.innerHTML;
+  state.config = { ...state.config, filters: 'desktop', projectFilters: JSON.stringify({ [PROJECT_A]: 'pi,older' }),
+    recentHeight: 0, recentBelowProjects: false };
+  await module.onLoad(fakePi());
+  check('Recent is compact and remains above projects by default', height() === '150px' && !below());
+  check('Recent Pi copy follows its project rule', !isHidden(IDS.nativePiNewest));
+  check('matched project still uses its source rule', isHidden(IDS.desktopNewest));
+  check('other projects keep their own rule', !isHidden(IDS.secondProjectDesktop1));
+  click(buttonOf(PROJECT_A));
+  check('unavailable time option stays saved but is disabled', option('older').disabled && isChecked('older'));
+  document.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  await setConfigState({ projectFilters: JSON.stringify({ [PROJECT_A]: 'older' }) });
+  check('time-only rules do not hide undated rows', !isHidden(IDS.desktopNewest) && !isHidden(IDS.nativePiNewest));
+  const originalParent = recent().parentElement;
+  const originalNext = recent().nextElementSibling;
+  const writes = state.configWrites.length;
+  pointer('pointerdown', 200);
+  pointer('pointermove', 260);
+  check('drag previews without writing settings', height() === '210px' && state.configWrites.length === writes);
+  pointer('pointerup', 260);
+  await sleep(0);
+  check('drag commits height only on release', state.configWrites.length === writes + 1 &&
+    JSON.stringify(state.configWrites.at(-1)) === '{"recentHeight":210}');
+  click(order());
+  await sleep(0);
+  check('move below uses CSS without relocating host nodes', below() && recent().parentElement === originalParent &&
+    recent().nextElementSibling === originalNext && dom.window.getComputedStyle(recent()).order === '1');
+  pointer('pointerdown', 300);
+  pointer('pointermove', 260);
+  pointer('pointerup', 260);
+  await sleep(0);
+  check('dragging up expands Recent below Projects', height() === '250px' && state.config.recentHeight === 250);
+  pointer('pointerdown', 300);
+  pointer('pointermove', 310);
+  pointer('pointercancel', 310);
+  check('a cancelled drag restores the saved height', height() === '250px');
+  await module.onUnload();
+  check('unload removes layout controls, attributes and CSS variable', !handle() && !order() && !below() && !height());
+  await module.onLoad(fakePi());
+  check('reload restores height and position from settings', height() === '250px' && below());
+  click(order());
+  handle().dispatchEvent(new dom.window.MouseEvent('dblclick', { bubbles: true }));
+  await sleep(0);
+  check('move back and double click restore defaults', !below() && height() === '150px' && state.config.recentHeight === 0);
+  document.querySelector('[data-sidebar-section="projects"]').remove();
+  await sleep(180);
+  check('hiding Projects restores the native Recent layout', !handle() && !order() && !height());
+  await module.onUnload();
 }
 
 console.log(`\n${passed} passed, ${failed} failed\n`);

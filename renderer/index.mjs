@@ -17,11 +17,8 @@
 // The menu is an allow-list: the checked keys say what stays visible. No key
 // checked means "全部显示".
 //
-// The filter set belongs to a project, not to the window. `data-sidebar-project-group`
-// carries the host's own project key — the very attribute its drag-and-drop hit
-// test reads — so a project keeps its own set across restarts, renames and
-// reordering. Projects without a set of their own follow the default set in the
-// plugin settings, which is also what the pinned and standalone sections use.
+// Per-project filters are keyed by the host's project identifier (normally
+// the normalized path). Unmatched rows use the default filter.
 
 const ATTR = 'data-pi-session-filter';
 const HIDDEN = 'hidden';
@@ -35,6 +32,17 @@ const GROUP_SELECTOR = '.sidebar-session-group';
 const PROJECT_KEY_ATTR = 'data-sidebar-project-group';
 const PROJECT_HEADER_SELECTOR = '.sidebar-session-group-header';
 const PROJECT_TITLE_SELECTOR = '.sidebar-session-group-title';
+const BODY_SELECTOR = '.sidebar-body';
+const RECENT_SELECTOR = '.sidebar-standalone-sessions[data-sidebar-session-section="temporary"]';
+const RECENT_LIST = '.sidebar-session-group-body.standalone';
+const BELOW_ATTR = 'data-pi-filter-recent-below';
+const RECENT_ATTR = 'data-pi-filter-recent';
+const RECENT_HEIGHT_VAR = '--pi-filter-recent-height';
+const RESIZE_CLASS = 'pi-filter-recent-resize';
+const ORDER_CLASS = 'pi-filter-recent-order';
+const RECENT_DEFAULT_HEIGHT = 150;
+const RECENT_MIN_HEIGHT = 30;
+const RECENT_MAX_HEIGHT = 1200;
 
 const BUTTON_CLASS = 'pi-session-filter-button';
 const MENU_CLASS = 'pi-session-filter-menu';
@@ -78,7 +86,7 @@ const BUCKET_LABELS = {
   archived: ['Older', '更早', 'Anterior', 'Daha eski', 'Mais antigos', 'Plus ancien', '이전', 'Älter'],
 };
 
-const BUCKET_RANK = { newest: 0, yesterday: 1, week: 2, fortnight: 3, archived: 4 };
+const TIME_KEYS = new Set(['newest', 'week', 'fortnight', 'older']);
 // "最新" covers the two newest buckets: the host renders today without a header
 // and yesterday under its own.
 const BUCKET_KEY = {
@@ -122,6 +130,8 @@ const DEFAULT_CONFIG = Object.freeze({
   hideRemote: false,
   hideEmptyTimeGroups: true,
   extraPrefixes: '',
+  recentHeight: 0,
+  recentBelowProjects: false,
 });
 
 // Re-scanning is throttled: the chat surface mutates on every streamed token,
@@ -190,6 +200,37 @@ const STYLE = `
   white-space: nowrap;
 }
 .${MENU_CLASS} [${MENU_ACTION_ATTR}] { color: var(--ds-text-muted, currentColor); }
+.sidebar-body[${BELOW_ATTR}] > [data-sidebar-section="projects"],
+.sidebar-body[${BELOW_ATTR}] > .sidebar-session-groups { order: 0; }
+.sidebar-body[${BELOW_ATTR}] > [${RECENT_ATTR}] { order: 1; }
+.sidebar-body[${BELOW_ATTR}] > .sidebar-footer { order: 2; }
+[${RECENT_ATTR}] { display: flex; flex-direction: column; flex: 0 1 auto; }
+[${RECENT_ATTR}] > ${RECENT_LIST} {
+  box-sizing: border-box;
+  min-height: ${RECENT_MIN_HEIGHT}px;
+  max-height: max(${RECENT_MIN_HEIGHT}px, min(var(${RECENT_HEIGHT_VAR}), 42vh)) !important;
+  overflow-y: auto;
+}
+.sidebar-body[${BELOW_ATTR}] .${RESIZE_CLASS} { order: -1; }
+.${RESIZE_CLASS} {
+  flex: 0 0 12px; display: grid; place-items: center; width: 100%;
+  padding: 0; border: 0; border-radius: 4px; background: transparent;
+  color: var(--ds-text-muted, currentColor); cursor: ns-resize;
+  touch-action: none; user-select: none; -webkit-app-region: no-drag;
+}
+.${RESIZE_CLASS}::before { content: ''; width: 28px; height: 2px; border-radius: 2px; background: currentColor; opacity: 0.55; }
+.${RESIZE_CLASS}:hover, .${RESIZE_CLASS}:focus-visible, .${RESIZE_CLASS}[data-dragging] {
+  color: var(--ds-accent, currentColor); background: var(--ds-bg-hover, transparent);
+}
+.sidebar-toolbar-actions > .${ORDER_CLASS}, .${ORDER_CLASS} {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 24px; height: 24px; padding: 0; border: 0; border-radius: 4px;
+  background: transparent; color: var(--ds-text-muted, currentColor);
+  cursor: pointer; opacity: 1; pointer-events: auto; -webkit-app-region: no-drag;
+}
+.${ORDER_CLASS}:hover { background: var(--ds-bg-hover, transparent); color: var(--ds-text-primary, currentColor); }
+.${MENU_CLASS} button:disabled { opacity: 0.5; cursor: default; }
+.${MENU_CLASS} .pi-filter-time-note { padding: 2px 8px; font-size: 11px; color: var(--ds-text-muted, currentColor); }
 `;
 
 let host = null;
@@ -201,6 +242,10 @@ let scanTimer = null;
 let menuElement = null;
 let menuAnchor = null;
 let menuProjectKey = null;
+let recentLayout = null;
+let configRevision = 0;
+let pendingWrites = 0;
+let writeQueue = Promise.resolve();
 
 function parsePrefixes(value) {
   return String(value ?? '')
@@ -279,6 +324,9 @@ function normalizeConfig(raw) {
     hideEmptyTimeGroups: pick('hideEmptyTimeGroups', DEFAULT_CONFIG.hideEmptyTimeGroups),
     extraPrefixes:
       typeof source.extraPrefixes === 'string' ? source.extraPrefixes : DEFAULT_CONFIG.extraPrefixes,
+    recentHeight: typeof source.recentHeight === 'number' && source.recentHeight > 0 && Number.isFinite(source.recentHeight)
+      ? Math.max(RECENT_MIN_HEIGHT, Math.min(RECENT_MAX_HEIGHT, Math.round(source.recentHeight))) : 0,
+    recentBelowProjects: source.recentBelowProjects === true,
   };
 }
 
@@ -288,7 +336,9 @@ function sameConfig(a, b) {
     stringifyProjectFilters(a.projectFilters) === stringifyProjectFilters(b.projectFilters) &&
     a.hideRemote === b.hideRemote &&
     a.hideEmptyTimeGroups === b.hideEmptyTimeGroups &&
-    a.extraPrefixes === b.extraPrefixes
+    a.extraPrefixes === b.extraPrefixes &&
+    a.recentHeight === b.recentHeight &&
+    a.recentBelowProjects === b.recentBelowProjects
   );
 }
 
@@ -338,7 +388,31 @@ function setHidden(element, hidden) {
 }
 
 function sidebarScope() {
-  return document.querySelector(SIDEBAR_SELECTOR) ?? document;
+  return document.querySelector(SIDEBAR_SELECTOR);
+}
+
+// The compact list introduced before 0.24 has Recent and Projects as direct
+// siblings and keeps the footer in the same scroll area, unlike 0.20.
+function modernBody(scope) {
+  const body = scope?.querySelector(BODY_SELECTOR);
+  return body?.querySelector(':scope > .sidebar-footer') ? body : null;
+}
+
+function projectHasTimeBuckets(section) {
+  return !modernBody(section?.closest(SIDEBAR_SELECTOR)) || Boolean(section?.querySelector(TIME_HEADER_SELECTOR));
+}
+
+function usableFilters(filters, hasTime) {
+  return hasTime ? filters : [...parseFilters(filters)].filter((key) => !TIME_KEYS.has(key)).join(',');
+}
+
+function projectSelection(cfg, section) {
+  const key = projectKeyOf(section);
+  // New remote keys are JSON tuples, while local project keys are paths.
+  const legacyKey = key?.startsWith('["') ? `${TITLE_KEY_PREFIX}${groupLabel(section)}` : null;
+  const sets = cfg.projectFilters;
+  const selected = [key, legacyKey].find((candidate) => candidate && Object.hasOwn(sets, candidate));
+  return { filters: selected ? sets[selected] : cfg.filters, selected, legacyKey };
 }
 
 function groupLabel(section) {
@@ -356,14 +430,13 @@ function projectKeyOf(section) {
   return label ? `${TITLE_KEY_PREFIX}${label}` : null;
 }
 
-function projectKeyOfRow(row) {
-  return projectKeyOf(row.closest(GROUP_SELECTOR));
-}
-
+// Match duplicate Recent rows by the actual session id, not by a project
+// display name (two paths can share a name). Only rendered rows are known.
 // One pass over every session list: a row's bucket is the last header above it.
 function collectBuckets(scope) {
   const buckets = new Map();
   for (const list of scope.querySelectorAll(LIST_SELECTOR)) {
+    if (modernBody(scope) && !list.querySelector(TIME_HEADER_SELECTOR)) continue;
     let bucket = 'newest';
     for (const node of list.children) {
       if (node.classList.contains(TIME_HEADER_CLASS)) {
@@ -379,11 +452,21 @@ function collectBuckets(scope) {
 function applyRows(scope, cfg) {
   const buckets = collectBuckets(scope);
   const rows = scope.querySelectorAll(ROW_SELECTOR);
+  const modern = modernBody(scope);
+  const byId = new Map();
+  if (modern) {
+    for (const row of rows) {
+      const section = row.closest(GROUP_SELECTOR);
+      if (section) byId.set(row.getAttribute('data-sidebar-session-row'), section);
+    }
+  }
   let hidden = 0;
   for (const row of rows) {
     const id = row.getAttribute('data-sidebar-session-row') ?? '';
-    const filters = filtersForProject(cfg, projectKeyOfRow(row));
-    const hide = shouldHideSession(id, buckets.get(row), cfg, filters);
+    const section = row.closest(GROUP_SELECTOR) ?? (row.closest(RECENT_SELECTOR) ? byId.get(id) : null);
+    const { filters } = projectSelection(cfg, section);
+    const bucket = buckets.get(row);
+    const hide = shouldHideSession(id, bucket, cfg, usableFilters(filters, !modern || Boolean(bucket)));
     if (hide) hidden += 1;
     setHidden(row, hide);
   }
@@ -417,9 +500,126 @@ function applyTimeHeaders(scope, cfg) {
   }
 }
 
+function clampRecentHeight(height) {
+  const ceiling = Math.min(RECENT_MAX_HEIGHT, Math.floor(window.innerHeight * 0.42));
+  return Math.max(RECENT_MIN_HEIGHT, Math.min(ceiling, Math.round(height)));
+}
+
+function mountRecentLayout(body, section, list, toolbar) {
+  const handle = document.createElement('div');
+  handle.className = RESIZE_CLASS;
+  handle.tabIndex = 0;
+  handle.setAttribute('role', 'separator');
+  handle.setAttribute('aria-orientation', 'horizontal');
+  handle.setAttribute('aria-label', '调整最近会话高度');
+  handle.setAttribute('aria-valuemin', String(RECENT_MIN_HEIGHT));
+  handle.title = '拖动调整最近会话高度 · 双击恢复默认';
+
+  const order = document.createElement('button');
+  order.type = 'button';
+  order.className = ORDER_CLASS;
+  order.textContent = '↕';
+  order.addEventListener('click', (event) => {
+    event.stopPropagation();
+    closeMenu();
+    updateRecent({ recentBelowProjects: !config.recentBelowProjects });
+  });
+  toolbar.append(order);
+  section.append(handle);
+
+  let drag = null;
+  const preferred = () => clampRecentHeight(config.recentHeight || RECENT_DEFAULT_HEIGHT);
+  const measured = () => list.getBoundingClientRect().height || preferred();
+  const paint = () => {
+    const below = config.recentBelowProjects;
+    const height = drag?.height ?? preferred();
+    body.toggleAttribute(BELOW_ATTR, below);
+    section.setAttribute(RECENT_ATTR, '');
+    section.style.setProperty(RECENT_HEIGHT_VAR, `${height}px`);
+    handle.setAttribute('aria-valuenow', String(height));
+    handle.setAttribute('aria-valuemax', String(clampRecentHeight(RECENT_MAX_HEIGHT)));
+    order.title = below ? '将最近会话移到项目上方' : '将最近会话移到项目下方';
+    order.setAttribute('aria-label', order.title);
+  };
+
+  handle.addEventListener('pointerdown', (event) => {
+    if (event.button !== 0 || drag) return;
+    event.preventDefault();
+    closeMenu();
+    handle.focus({ preventScroll: true });
+    drag = { id: event.pointerId, y: event.clientY, start: measured(), height: preferred(), moved: false };
+    handle.setAttribute('data-dragging', '');
+    handle.setPointerCapture?.(event.pointerId);
+  });
+  handle.addEventListener('pointermove', (event) => {
+    if (!drag || event.pointerId !== drag.id) return;
+    const delta = event.clientY - drag.y;
+    if (!drag.moved && Math.abs(delta) < 2) return;
+    drag.moved = true;
+    drag.height = clampRecentHeight(drag.start + (config.recentBelowProjects ? -delta : delta));
+    paint();
+  });
+  function finish(event, commit) {
+    if (!drag || event.pointerId !== drag.id) return;
+    const { moved, height } = drag;
+    drag = null;
+    handle.removeAttribute('data-dragging');
+    if (commit && moved) updateRecent({ recentHeight: height });
+    else paint();
+  }
+  handle.addEventListener('pointerup', (event) => finish(event, true));
+  handle.addEventListener('pointercancel', (event) => finish(event, false));
+  handle.addEventListener('lostpointercapture', (event) => finish(event, false));
+  handle.addEventListener('dblclick', () => updateRecent({ recentHeight: 0 }));
+  handle.addEventListener('keydown', (event) => {
+    let height;
+    switch (event.key) {
+      case 'Home': height = RECENT_MIN_HEIGHT; break;
+      case 'End': height = RECENT_MAX_HEIGHT; break;
+      case 'ArrowDown': height = measured() + (config.recentBelowProjects ? -28 : 28); break;
+      case 'ArrowUp': height = measured() + (config.recentBelowProjects ? 28 : -28); break;
+      default: return;
+    }
+    event.preventDefault();
+    updateRecent({ recentHeight: clampRecentHeight(height) });
+  });
+
+  return {
+    body, section, list, toolbar, handle, order, paint,
+    dispose() {
+      drag = null;
+      handle.remove();
+      order.remove();
+      body.removeAttribute(BELOW_ATTR);
+      section.removeAttribute(RECENT_ATTR);
+      section.style.removeProperty(RECENT_HEIGHT_VAR);
+    },
+  };
+}
+
+function syncRecentLayout(scope) {
+  const body = modernBody(scope);
+  const section = body?.querySelector(`:scope > ${RECENT_SELECTOR}:not(.is-fill)`);
+  const list = section?.querySelector(`:scope > ${RECENT_LIST}`);
+  const toolbar = section?.querySelector(':scope > [data-sidebar-section="sessions"] .sidebar-toolbar-actions');
+  const hasProjects = body?.querySelector(':scope > [data-sidebar-section="projects"] + .sidebar-session-groups');
+  if (recentLayout && (!hasProjects || recentLayout.section !== section || recentLayout.list !== list ||
+    recentLayout.toolbar !== toolbar || !recentLayout.handle.isConnected || !recentLayout.order.isConnected)) {
+    recentLayout.dispose();
+    recentLayout = null;
+  }
+  if (!section || !list || !toolbar || !hasProjects) return;
+  recentLayout ??= mountRecentLayout(body, section, list, toolbar);
+  recentLayout.paint();
+}
+
 function apply(cfg = config) {
-  if (!document || typeof document.querySelectorAll !== 'function') return null;
   const scope = sidebarScope();
+  syncRecentLayout(scope);
+  if (!scope) {
+    closeMenu();
+    return null;
+  }
   const rows = applyRows(scope, cfg);
   applyTimeHeaders(scope, cfg);
   ensureButtons(scope, cfg);
@@ -493,31 +693,35 @@ function checkedSummary(filters) {
   return labels.join('、');
 }
 
-function persistConfig() {
-  if (!host) return;
-  Promise.resolve(
-    host.dispatch('plugin.call', {
-      method: 'setConfig',
-      args: {
-        filters: config.filters,
-        projectFilters: stringifyProjectFilters(config.projectFilters),
-      },
-    }),
-  ).catch(() => {});
+function persistConfig(args) {
+  const source = host;
+  if (!source) return;
+  configRevision += 1;
+  pendingWrites += 1;
+  writeQueue = writeQueue.then(() => source.dispatch('plugin.call', { method: 'setConfig', args }))
+    .catch((error) => console.warn('[pi-session-filter] Could not save settings', error))
+    .finally(() => { pendingWrites -= 1; });
 }
 
 function setProjectFilters(next) {
   config = { ...config, projectFilters: next };
   apply();
   refreshMenu();
-  persistConfig();
+  persistConfig({ projectFilters: stringifyProjectFilters(next) });
+}
+
+function updateRecent(patch) {
+  config = { ...config, ...patch };
+  syncRecentLayout(sidebarScope(), config);
+  persistConfig(patch);
 }
 
 // Ticking a box writes to the project the open menu belongs to, and to nothing
 // else.
 function toggleFilterOption(optionKey) {
   if (!menuProjectKey) return;
-  const keys = parseFilters(filtersForProject(config, menuProjectKey));
+  const selection = projectSelection(config, menuAnchor?.closest(GROUP_SELECTOR));
+  const keys = parseFilters(selection.filters);
   if (optionKey === '') {
     keys.clear();
   } else if (keys.has(optionKey)) {
@@ -525,7 +729,9 @@ function toggleFilterOption(optionKey) {
   } else {
     keys.add(optionKey);
   }
-  setProjectFilters({ ...config.projectFilters, [menuProjectKey]: [...keys].join(',') });
+  const next = { ...config.projectFilters, [menuProjectKey]: [...keys].join(',') };
+  if (selection.legacyKey) delete next[selection.legacyKey];
+  setProjectFilters(next);
 }
 
 function runMenuAction(action) {
@@ -533,25 +739,28 @@ function runMenuAction(action) {
   if (action === 'all') {
     // Hand this project's set to every project, and drop the per-project sets so
     // nothing keeps an older one.
-    config = { ...config, filters: filtersForProject(config, menuProjectKey), projectFilters: {} };
+    config = { ...config, filters: projectSelection(config, menuAnchor?.closest(GROUP_SELECTOR)).filters, projectFilters: {} };
     apply();
     refreshMenu();
-    persistConfig();
+    persistConfig({ filters: config.filters, projectFilters: '{}' });
     return;
   }
   if (action === 'default') {
     const next = { ...config.projectFilters };
     delete next[menuProjectKey];
+    const legacyKey = projectSelection(config, menuAnchor?.closest(GROUP_SELECTOR)).legacyKey;
+    if (legacyKey) delete next[legacyKey];
     setProjectFilters(next);
   }
 }
 
 function buildMenu(anchor, cfg) {
-  const projectKey = menuProjectKey;
-  const filters = filtersForProject(cfg, projectKey);
+  const section = anchor.closest(GROUP_SELECTOR);
+  const { filters, selected } = projectSelection(cfg, section);
   const checked = parseFilters(filters);
-  const inherited = !projectKey || !Object.prototype.hasOwnProperty.call(cfg.projectFilters, projectKey);
-  const name = groupLabel(anchor.closest(GROUP_SELECTOR));
+  const hasTime = projectHasTimeBuckets(section);
+  const inherited = !selected;
+  const name = groupLabel(section);
 
   const menu = document.createElement('div');
   menu.className = `sidebar-popover sidebar-sort-menu sidebar-floating-menu ${MENU_CLASS}`;
@@ -569,12 +778,19 @@ function buildMenu(anchor, cfg) {
       divider.className = 'sidebar-popover-divider';
       menu.append(divider);
     }
+    if (!hasTime && group.some(({ key }) => TIME_KEYS.has(key))) {
+      const note = document.createElement('div');
+      note.className = 'pi-filter-time-note';
+      note.textContent = '当前侧栏没有时间分组';
+      menu.append(note);
+    }
     for (const item of group) {
       const selected = item.key === '' ? checked.size === 0 : checked.has(item.key);
       const button = document.createElement('button');
       button.type = 'button';
       button.setAttribute('role', 'menuitemcheckbox');
       button.setAttribute('aria-checked', selected ? 'true' : 'false');
+      button.disabled = !hasTime && TIME_KEYS.has(item.key);
       button.setAttribute(MENU_KEY_ATTR, item.key);
       if (selected) button.className = 'selected';
 
@@ -654,14 +870,14 @@ function ensureButtons(scope, cfg) {
     const section = header.closest(GROUP_SELECTOR);
     const projectKey = projectKeyOf(section);
     const existing = header.querySelector(`.${BUTTON_CLASS}`);
-    // The "open a project" placeholder is a group with no sessions of its own;
-    // there is nothing to filter there.
-    if (!projectKey || !section.querySelector(ROW_SELECTOR)) {
+    // Real projects can be configured while empty; the unkeyed placeholder cannot.
+    const title = header.querySelector(PROJECT_TITLE_SELECTOR);
+    if (!projectKey || !title || (!section.hasAttribute(PROJECT_KEY_ATTR) && !section.querySelector(ROW_SELECTOR))) {
       if (existing) existing.remove();
       continue;
     }
 
-    const filters = filtersForProject(cfg, projectKey);
+    const filters = usableFilters(projectSelection(cfg, section).filters, projectHasTimeBuckets(section));
     const active = parseFilters(filters).size > 0;
     const name = groupLabel(section);
     const label = `${MENU_TITLE}${name ? `（${name}）` : ''}：${checkedSummary(filters)}`;
@@ -692,7 +908,6 @@ function ensureButtons(scope, cfg) {
     });
     // The host's header handler ignores clicks that land on a button, so this
     // cannot switch projects.
-    const title = header.querySelector(PROJECT_TITLE_SELECTOR);
     title.after(button);
   }
 }
@@ -712,10 +927,14 @@ async function fetchConfig() {
 }
 
 async function syncConfig() {
+  if (pendingWrites) return;
+  const source = host;
+  const revision = ++configRevision;
   const next = await fetchConfig();
-  if (!next || sameConfig(next, config)) return;
+  if (host !== source || configRevision !== revision || pendingWrites || !next || sameConfig(next, config)) return;
   config = next;
   apply();
+  refreshMenu();
 }
 
 function handleVisibility() {
@@ -723,7 +942,9 @@ function handleVisibility() {
   void syncConfig();
 }
 
-function handleViewportChange() {
+function handleViewportChange(event) {
+  // Scrolling only repositions the menu; sizing follows viewport changes.
+  if (event.type === 'resize') recentLayout?.paint();
   if (menuElement && menuAnchor) positionMenu(menuAnchor);
 }
 
@@ -731,7 +952,9 @@ export async function onLoad(pi) {
   host = pi;
   disposers.push(mountStyle(STYLE));
 
-  config = normalizeConfig(await fetchConfig());
+  const initial = await fetchConfig();
+  if (host !== pi) return;
+  config = normalizeConfig(initial);
   apply();
 
   if (typeof MutationObserver === 'function' && document.documentElement) {
@@ -752,6 +975,9 @@ export async function onLoad(pi) {
 
 export async function onUnload() {
   closeMenu();
+  recentLayout?.dispose();
+  recentLayout = null;
+  configRevision += 1;
   if (observer) {
     observer.disconnect();
     observer = null;

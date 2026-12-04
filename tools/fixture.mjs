@@ -122,3 +122,19 @@ export function buildSidebarHtml() {
 </div>
 </body></html>`;
 }
+
+// v0.24.0 Sidebar.tsx: footer inside the body, Recent/Projects siblings,
+// no time headers, and a Recent row can duplicate a project row's id.
+export function buildRecentSidebarHtml() {
+  const recentRows = row(IDS.nativePiNewest, '项目 A 的 Pi', 'native-pi') +
+    Array.from({ length: 9 }, (_, n) => row(`recent-${n}`, `最近会话 ${n + 1}`)).join('');
+  return buildSidebarHtml()
+    .replaceAll(/<div class="sidebar-time-group-header">[^<]*<\/div>/g, '')
+    .replace('<span id="sidebar-standalone-sessions-label" class="sidebar-list-label">会话</span>',
+      '<span id="sidebar-standalone-sessions-label" class="sidebar-list-label">最近会话</span><div class="sidebar-toolbar-actions"></div>')
+    .replace(`<div class="sidebar-session-group-body">\n          ${row(IDS.standaloneDesktop, '临时对话')}`,
+      `<div class="sidebar-session-group-body standalone">${recentRows}<button data-action="recent-sessions-load-more">加载更多</button>`)
+    .replace('<div class="sidebar-session-groups min-h-0 flex-1 overflow-auto px-0.5">',
+      '<div data-sidebar-section="projects" class="sidebar-list-toolbar">项目</div><div class="sidebar-session-groups">')
+    .replace('    </div>\n  </aside>', '      <div class="sidebar-footer">设置</div>\n    </div>\n  </aside>');
+}

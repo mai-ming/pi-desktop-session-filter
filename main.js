@@ -6,13 +6,8 @@
 // question, persists the filter sets picked in the sidebar menu, and registers
 // one declared resident service.
 //
-// The service exists because of how PI-Desktop boots. At startup the host
-// restores enabled plugins *without* sending the renderer's `pluginChanged`
-// event, and a renderer module only loads once the renderer has seen that event
-// (its first plugin-list fetch happens before the restore loop reaches the
-// plugin). A declared service makes the host announce the plugin while it loads,
-// which is what pulls the renderer module in. `pi-desktop-xdpool` leans on the
-// same behaviour. The service itself has no work to do.
+// Keep the startup notification workaround for pre-restore-event hosts.
+// PI-Desktop 0.24 already notifies the renderer after restoration.
 
 const TOGGLE_COMMAND = 'pi-session-filter.toggle';
 const SERVICE_ID = 'renderer-boot';
@@ -30,6 +25,11 @@ const DEFAULTS = {
   hideEmptyTimeGroups: true,
   extraPrefixes: '',
 };
+
+function asRecentHeight(value) {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return 0;
+  return Math.max(30, Math.min(1200, Math.round(value)));
+}
 
 function asBoolean(value, fallback) {
   return typeof value === 'boolean' ? value : fallback;
@@ -88,6 +88,8 @@ async function readSettings() {
     hideRemote: asBoolean(raw.hideRemote, DEFAULTS.hideRemote),
     hideEmptyTimeGroups: asBoolean(raw.hideEmptyTimeGroups, DEFAULTS.hideEmptyTimeGroups),
     extraPrefixes: typeof raw.extraPrefixes === 'string' ? raw.extraPrefixes : DEFAULTS.extraPrefixes,
+    recentHeight: asRecentHeight(raw.recentHeight),
+    recentBelowProjects: raw.recentBelowProjects === true,
   };
 }
 
@@ -141,6 +143,9 @@ async function onRendererCall(method, args) {
     if (args && typeof args.projectFilters === 'string') {
       patch.projectFilters = asProjectFilters(args.projectFilters);
     }
+    if (typeof args?.recentHeight === 'number') patch.recentHeight = asRecentHeight(args.recentHeight);
+    if (typeof args?.recentBelowProjects === 'boolean') patch.recentBelowProjects = args.recentBelowProjects;
+    if (Object.keys(patch).length === 0) return readSettings();
     await pi.plugin.setSettings(patch);
     return readSettings();
   }
