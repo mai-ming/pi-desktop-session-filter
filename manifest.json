@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "id": "local.pi-session-filter",
-  "name": "会话来源过滤",
+  "name": "会话栏整理",
   "version": "0.5.0",
-  "description": "按项目、按来源整理侧栏会话。新版 PI-Desktop 支持拖动「最近会话」的高度，并可把它移到「项目」下方。",
+  "description": "按项目筛选侧栏会话来源。在兼容的侧栏上，可拖动调整「最近会话」的高度，或将它移到「项目」下方。",
   "main": "main.js",
   "author": "mai-ming",
   "license": "MIT",
@@ -17,17 +17,17 @@
   "renderer": "renderer/index.mjs",
   "rendererActions": ["plugin.call"],
   "rendererCallMethods": ["getConfig", "setFilters", "setConfig"],
-  "safetyNotes": "Changes sidebar presentation only. Stores project filters and Recent layout preferences locally through the plugin settings API. Includes an idle startup service for older PI-Desktop versions. No file or network access; never changes session data.",
+  "safetyNotes": "只调整侧栏显示，筛选和布局保存在本机的插件设置。后台服务只用于兼容旧版启动。插件不读取消息正文、不直接访问文件、不联网、不修改会话数据。",
   "i18n": {
     "en": {
-      "name": "Session Source Filter",
-      "description": "Filter sidebar sessions by project and source. On newer PI-Desktop layouts, resize Recent sessions or move it below Projects.",
-      "safetyNotes": "Changes sidebar presentation only. Stores project filters and Recent layout preferences locally through the plugin settings API. Includes an idle startup service for older PI-Desktop versions. No file or network access; never changes session data."
+      "name": "Session Sidebar Organizer",
+      "description": "Filter sidebar sessions by source for each project. On compatible sidebars, resize Recent Sessions or move it below Projects.",
+      "safetyNotes": "Changes only the sidebar display and saves preferences in local plugin settings. An idle service supports startup on older versions. The plugin does not read message bodies, access files directly, make network requests, or modify sessions."
     },
     "zh-CN": {
-      "name": "会话来源过滤",
-      "description": "按项目、按来源整理侧栏会话。新版 PI-Desktop 支持拖动「最近会话」的高度，并可把它移到「项目」下方。",
-      "safetyNotes": "只调整侧栏显示，通过插件设置保存筛选和布局。保留一个空服务以兼容旧版启动。不读文件、不联网、不修改会话数据。"
+      "name": "会话栏整理",
+      "description": "按项目筛选侧栏会话来源。在兼容的侧栏上，可拖动调整「最近会话」的高度，或将它移到「项目」下方。",
+      "safetyNotes": "只调整侧栏显示，筛选和布局保存在本机的插件设置。后台服务只用于兼容旧版启动。插件不读取消息正文、不直接访问文件、不联网、不修改会话数据。"
     }
   },
   "contributes": {
@@ -40,14 +40,14 @@
     "services": [
       {
         "id": "renderer-boot",
-        "label": "会话来源过滤：启动时唤醒渲染模块"
+        "label": "会话栏整理：兼容旧版启动"
       }
     ],
     "settings": [
       {
         "key": "filters",
         "title": "默认显示哪些会话",
-        "description": "未单独设置的项目，以及未匹配到项目的最近会话和置顶区，使用这套默认规则。留空表示全部显示；逗号分隔。时间选项只在宿主有时间分组时生效。",
+        "description": "供跟随默认的项目、置顶会话和未匹配到项目的最近会话使用。筛选键用逗号分隔，留空为全部显示。时间选项只在有时间分组的侧栏生效。",
         "type": "string",
         "default": "desktop",
         "scope": "plugin"
@@ -55,7 +55,7 @@
       {
         "key": "projectFilters",
         "title": "按项目单独设置（JSON）",
-        "description": "由侧边栏漏斗菜单写入：{ \"项目键\": \"过滤键\" }，项目键就是侧边栏项目组上的 data-sidebar-project-group（项目路径）。有键的项目用它自己的设置，没有键的跟随上面的默认设置。整段留空或写成 {} 表示全部项目都跟随默认。",
+        "description": "在项目标题旁的漏斗菜单中修改，通常无需手填。写成 {} 可清除所有项目的单独规则，让它们跟随默认。",
         "type": "string",
         "default": "{}",
         "scope": "plugin"
@@ -63,7 +63,7 @@
       {
         "key": "hideRemote",
         "title": "屏蔽远程主机会话",
-        "description": "隐藏 id 以 remote: 开头、运行在远程主机上的会话。它们不在菜单的分类里，只由这个开关控制。",
+        "description": "开启后始终隐藏远程主机会话。关闭时仍按当前筛选规则显示。",
         "type": "boolean",
         "default": false,
         "scope": "plugin"
@@ -71,7 +71,7 @@
       {
         "key": "hideEmptyTimeGroups",
         "title": "隐藏空的时间分组标题",
-        "description": "某个时间分组（今天 / 近 7 天 …）下的会话被全部藏掉后，把这个标题一起隐藏，避免留下空标题。",
+        "description": "时间分组内没有可见会话时，一并隐藏该分组的标题。",
         "type": "boolean",
         "default": true,
         "scope": "plugin"
@@ -79,7 +79,7 @@
       {
         "key": "extraPrefixes",
         "title": "额外屏蔽的会话 id 前缀",
-        "description": "逗号分隔。命中任一前缀的会话总是被隐藏，优先级高于菜单里的勾选，例如 native-pi:,remote:。留空表示不额外屏蔽。",
+        "description": "命中任一前缀的会话始终隐藏，即使选了「全部显示」。用逗号分隔，例如 native-pi:,remote:；留空为不额外屏蔽。",
         "type": "string",
         "default": "",
         "scope": "plugin"
@@ -87,7 +87,7 @@
       {
         "key": "recentHeight",
         "title": "最近会话列表高度（px）",
-        "description": "0 使用插件默认高度（150 px），也可直接拖动最近会话边缘的短横线。小窗口下自动限制高度。",
+        "description": "0 表示使用默认上限（150 px）。也可拖动侧栏里的短横线；小窗口下会自动限制高度。",
         "type": "number",
         "default": 0,
         "scope": "plugin"
@@ -95,7 +95,7 @@
       {
         "key": "recentBelowProjects",
         "title": "将最近会话放到项目下方",
-        "description": "也可以用「最近会话」标题旁的 ↕ 按钮切换。仅在两个区块都显示、且侧栏结构受支持时生效。",
+        "description": "与「最近会话」标题旁的 ↕ 按钮同步。两个区块都显示且侧栏结构受支持时生效。",
         "type": "boolean",
         "default": false,
         "scope": "plugin"

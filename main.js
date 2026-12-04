@@ -1,10 +1,9 @@
 'use strict';
 
-// 会话来源过滤 — plugin process entry point.
+// PI-Desktop · 会话栏整理：插件进程入口。
 //
-// This process owns nothing visible. It answers the renderer module's config
-// question, persists the filter sets picked in the sidebar menu, and registers
-// one declared resident service.
+// Answers config requests, saves filters and layout preferences, and registers
+// the compatibility service.
 //
 // Keep the startup notification workaround for pre-restore-event hosts.
 // PI-Desktop 0.24 already notifies the renderer after restoration.

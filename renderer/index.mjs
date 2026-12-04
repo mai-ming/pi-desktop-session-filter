@@ -1,9 +1,8 @@
-// 会话来源过滤 — renderer module.
+// PI-Desktop · 会话栏整理：侧栏渲染入口。
 //
-// PI-Desktop has no sidebar slot and no session-list filter API, so this module
-// works on the sidebar the way a stylesheet would: it marks the rows that should
-// disappear with one attribute, hides them with a style element it mounts
-// itself, and adds a filter button to every project header.
+// The host has no sidebar slot or session-list filter API. This module adds
+// filter controls, marks rows for hiding, and adjusts Recent via CSS; it does
+// not move React-managed nodes or change session data.
 //
 // Row identity comes from the host's own contract:
 //   PI-Desktop sessions   id is a uuid
